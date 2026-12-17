@@ -77,8 +77,9 @@ or `DEPTH` before launch.
 The opt-in offline benchmark measures callback and per-stage CPU time. Its
 general scenes run at 44.1/48 kHz with 256-sample blocks; FM additionally runs
 at 44.1/48/96 kHz with 64, 128, 256, and 512-sample blocks. It includes
-isolated WAVE, DRUM, and FM scenes, their effect paths, and dense eight-stack
-stress scenes. It does not affect a normal build:
+isolated WAVE, DRUM, and FM scenes, their effect paths, plus CHOP idle,
+capture, typical, four-stack, dense-MOD, and bounded eight-by-64-grain scenes.
+It does not affect a normal build:
 
 ```bash
 tools/run-performance-benchmark.sh performance-results/my-run
@@ -263,7 +264,94 @@ Focused parameters which declare a safe modulation binding appear as matching
 stack-local and temporary: modulation never changes the manually stored base
 value. The current block-rate bindings cover DIST `DRV`, `TONE`, `MIX`, and
 `OUT`; other focused controls remain direct performance controls and show
-`--` until they have an explicit safe modulation mapping.
+`--` until they have an explicit safe modulation mapping. CHOP's continuous
+performance, grain, and macro controls provide audio-safe bindings; its
+choices and momentary REC/PLAY/NEXT/TRG actions remain direct controls.
+
+## CHOP granular transformation
+
+`CHOP` is a reorderable mono serial effect placed after `CHSTR` in the slot
+cycle. The home workflow is: arm `REC` to capture one to 32 quarter notes at a
+`QNT` boundary, press `PLAY`, and the machine immediately loops exactly what
+was recorded — one raw read of the whole bank at unity speed, no interpolation,
+windowing, or seam smoothing (a mismatched loop point clicks by design). Any
+control leaves the transparent home state and re-enables the granular engine:
+`TAPE`, `STRCH`, or `CLOUD` modes, chop regions, grains, harmony and macros.
+One press of `RESET` returns to the transparent loop: both completed banks and
+`RLEN`/`QNT` are kept, every sound-shaping control returns to its home value,
+`THRU` is switched off, grain activity is cleared, and the loop restarts at
+sample zero. `RESET` with no completed bank restores the home values and
+stays stopped; pressed during a capture it cancels that generation and plays
+the previous bank.
+
+`PLAY` and `RESET` act on the audio thread at the next callback — they never
+wait for a clock tick. `PLAY` pressed while recording starts as soon as that
+capture completes; `STOP` keeps the bounded release. `REC` remains quantised:
+it arms until the next qualifying `QNT` boundary. The two 16-second banks let
+a new generation record while the current one plays; captured audio is
+transient and is deliberately cleared by project reset/load or sample-rate
+changes.
+
+`THRU` is an independent unity input monitor, not a mix level: recording
+always listens to the input before `THRU`, captured playback is always unity,
+and `THRU` only decides whether the live input is summed in as well. With
+playback stopped and `THRU` off the slot outputs silence; use the stack's
+SEND/RETURN gain for CHOP output level. A freshly inserted CHOP starts with
+`THRU` on, so it stays transparent in the signal path.
+
+The editor is one sectioned page: `CAPTURE / MONITOR` (`REC`, `RLEN`, `QNT`,
+`THRU`, `PLAY`, `RESET`), `PLAYBACK` (`MODE`, `SPD`, `FINE`, `FRZ`, `RETRIG`),
+`CHOP / COUNT` (`CHOP`, `SEL`, `STRT`, `END`, `POS`, `GCNT`, `NEXT`, `TRIG`)
+and `GRAIN BEHAVIOUR` (density, length, pitch, envelope, macros, harmony and
+seed). A persistent monitor rack on the right shows both physical capture
+banks (`A` and `B`) at once: cyan min/max waveforms update during recording,
+with chop divisions, the selected region, and playback/capture heads overlaid.
+`REC`, `PLAY`, `OLD`, `READY`, and `EMPTY` show each bank's current role. The
+eight `G1`–`G8` lamps are occupancy groups over CHOP's real 64-voice pool (each
+lamp covers eight voice slots); their fill is the active count, not a separate
+set of grain engines. Section headers, action cells, status cells and the
+monitor rack are display-only and do not change cursor, Focus, saved state, or
+MCP control IDs. The page keeps every control visible at 1280x1024 and low
+resolutions while the fixed logical MCP grid continues to expose every control.
+CHOP observes tonal notes actually dispatched to its own stack. `FOLLOW`,
+`MATCH`, and `TRANS` use those recorded/current pitch-class masks; drum-origin
+notes are excluded. V1 uses cubic interpolation in the granular engine, so
+high playback increments can alias. The default relative grain length is 1.25
+hops, giving STRCH/CLOUD enough overlap to sound continuous; reduce `LEN` for
+gaps. Use the existing `tracker_machine_control` tool with the slot's stable
+ID; `REC`, `PLAY`, `FRZ`, and `THRU` also accept idempotent numeric 0/1
+inserts. `RESET` is a visual performance action and has no MCP tool of its
+own.
+
+## GRANDAD rhythmic granular looper
+
+`GRANDAD` is a separate serial effect immediately after `CHOP` in the machine
+cycle. `REC` and `PLAY` queue to the next four-beat bar boundary. `CAPLEN`
+records one to sixteen bars into a fixed 32-second mono buffer, and `PLAYLEN`
+selects up to the completed phrase length; a full 16-bar recording therefore
+requires 120 BPM or faster. `MODE=REPL` replaces samples while recording and
+`MODE=ODUB` adds dry input at unity. GRANDAD never records its own wet output.
+
+At `GCNT=1`, `GLEN=100%`, zero pitch range, and `RSTART=0`, GRANDAD emits one
+cohesive, bar-locked phrase grain. Higher `GCNT` divides it into timed sections.
+`GLEN` is a gate only: reducing it ends a section early while retaining its
+normal source speed and pitch. `PLO`/`PHI` alone select a deterministic random
+pitch range without moving the trigger grid, and `RSTART` picks another equal
+rhythmic section at the requested probability. Once PLAY has been requested,
+GRANDAD resumes on a bar boundary when tracker transport restarts or its stack
+slot is re-enabled; STOP clears that playback intent. `THRU` is an independent
+unity dry monitor and defaults on. The right panel exposes the waveform,
+capture/play heads, bar grid, active voice count and selected source section. Use the ordinary
+`tracker_machine_control` MCP operation with aliases `grandad` or `gdad`; audio
+and telemetry are transient.
+
+## LANG minimal machine example
+
+`LANG` (`myklang`/`lang` through the generic machine-control API) is a silent,
+stack-selectable reference machine. Its `AMT` (0–1) and `ON` controls are
+editable through the grid and MCP and survive normal machine-state save/load.
+They intentionally do not affect audio or notes; the class demonstrates the
+smallest safe UI/state implementation before DSP is added.
 
 ## Network MCP and OSC control
 

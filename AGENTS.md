@@ -95,20 +95,21 @@ do not assume it is available on Linux. When present, the repository-local
 `.vscode` launch/task configuration can configure, build, and run the Debug
 standalone under GDB.
 
-CTest currently registers six targets:
+CTest currently registers nine targets:
 
 ```sh
 cmake --build build --target \
   sequence-read-head-tests sampler-tuning-tests modulation-matrix-tests \
-  wavetable-synth-tests drum-synth-tests drum-processor-tests -j2
+  wavetable-synth-tests drum-synth-tests fm-synth-tests granular-fx-tests \
+  drum-processor-tests granular-processor-tests -j2
 ctest --test-dir build --output-on-failure
 ```
 
 Run the focused target while iterating, then the full suite for a completed
 change. `devices/**/test_*.py` files are hardware utilities, not the tracker
-regression suite. Five test apps compile only the few machine/sequencer files
-they exercise; `drum-processor-tests` links the whole `myk-tracker-plug`
-target, so building it also builds the plug-in.
+regression suite. Most test apps compile only the few machine/sequencer files
+they exercise; `drum-processor-tests` and `granular-processor-tests` link the
+whole `myk-tracker-plug` target, so building them also builds the plug-in.
 
 For an opt-in profiled build:
 
@@ -174,9 +175,11 @@ stack owns one persistent instance of:
 - `SuperSamplerProcessor`
 - `WavetableSynthMachine`
 - `DrumSynthMachine`
+- `FmSynthMachine`
 - `WaveshaperDistortionMachine`
 - `DelayFxMachine`
 - `ChannelStripMachine`
+- `GranularFxMachine`
 - `FilterFxMachine`
 - `ModulationMatrixMachine`
 
@@ -184,18 +187,23 @@ The ordered `slots` vector contains `SlotState { id, type, enabled,
 sendLevelDb, returnLevelDb }`. A slot references the persistent instance; it
 does not own a machine. Types are unique within a stack. The cycle is:
 
-`MIDI → WAVE → SAMPLER → DRUM → DIST → DELAY → CHSTR → AUX1 → AUX2 → FILTER`
+`MIDI → WAVE → SAMPLER → DRUM → FM → DIST → DELAY → CHSTR → CHOP → AUX1 → AUX2 → FILTER`
 
 Fresh/reset stacks contain one enabled WAVE slot. A slot ID such as `slot-7`
 is the stable MCP identity; grid coordinates are not API identities.
 
 Important distinctions:
 
-- MIDI, WAVE, SAMPLER, and DRUM are terminal routes. Notes walk enabled slots;
-  terminal slots consume/emit them. With no terminal slot at all, the stack
-  falls back to external MIDI.
-- DIST, DELAY, CHSTR, and FILTER are serial, in-place audio effects. SEND gain
-  is applied before and RETURN gain after the effect.
+- MIDI, WAVE, SAMPLER, DRUM, and FM are terminal routes. Notes walk enabled
+  slots; terminal slots consume/emit them. With no terminal slot at all, the
+  stack falls back to external MIDI.
+- DIST, DELAY, CHSTR, CHOP, and FILTER are serial, in-place audio effects.
+  SEND gain is applied before and RETURN gain after the effect. CHOP captures
+  its input into timed banks and transforms them (grains or tape); a fresh
+  CHOP has `THRU` on and passes the dry signal through at exact unity while
+  stopped, but with `THRU` off and no playback it outputs silence. See
+  `CHOP_DESIGN.md` for its model, agreed deviations, and the clean-loop
+  rework record.
 - AUX1/AUX2 slots are taps into two shared stereo `AuxReverbMachine` returns.
   Each tap sees the mono stack signal at that slot's position in the ordered
   effect walk; they are not stack-owned reverb instances.
@@ -298,6 +306,11 @@ Always report exact commands and manual checks; do not say only “tests passed.
   zero cycler rate, sample rates, and live parameter changes.
 - DRUM: build both drum test targets; test note mapping/learn, per-engine enable,
   one-shot/gated behavior, velocity, choke/retrigger, idle cost, and state.
+- CHOP: build `granular-fx-tests` and `granular-processor-tests`; test dry
+  pass-through, capture limits/overflow, beat-locked regions across tempo
+  changes, QNT-queued silence, block-size determinism, harmony selection,
+  macro smoothing, and seeded `granular-fx-render` output. See
+  `CHOP_DESIGN.md` §12 for the full matrix.
 - Processor/audio/mixer work: build Standalone and normally VST3; audition more
   than one rate/block size, effect order, aux tails, pan, mute/solo, master
   meter/recording, rapid toggles, and all-notes-off.

@@ -30,6 +30,14 @@ enum class ModulationDestination : std::size_t
     /** Song-level focused performance controls. They remain stack-local. */
     focus1, focus2, focus3, focus4, focus5, focus6, focus7, focus8,
     focus9, focus10, focus11, focus12, focus13, focus14, focus15, focus16,
+    /** CHOP actions, direct controls and performance macros. */
+    granularRecord, granularPlay, granularNext, granularTrigger, granularFreeze,
+    granularStart, granularEnd, granularPosition, granularLength, granularCount,
+    granularPitch, granularSpeed, granularSpread, granularSmear, granularShimmer,
+    granularHarmony, granularScatter, granularFlow,
+    /** GRANDAD bar-locked looper controls. */
+    grandadRecord, grandadPlay, grandadStop, grandadLength, grandadPitchLow,
+    grandadPitchHigh, grandadRandomStart,
     count
 };
 
@@ -45,6 +53,7 @@ constexpr std::size_t kModulationDestinationCount = static_cast<std::size_t>(Mod
 struct ModulationBlockView
 {
     std::array<const float*, kModulationDestinationCount> values {};
+    std::array<const unsigned char*, kModulationDestinationCount> pulses {};
     int numSamples = 0;
 
     float get(ModulationDestination destination, int sample) const noexcept
@@ -57,10 +66,41 @@ struct ModulationBlockView
     {
         return values[static_cast<std::size_t>(destination)] != nullptr;
     }
+
+    bool pulse(ModulationDestination destination, int sample) const noexcept
+    {
+        const auto index = static_cast<std::size_t>(destination);
+        return sample >= 0 && sample < numSamples && pulses[index] != nullptr && pulses[index][sample] != 0;
+    }
 };
 
 struct ModulationClockTick
 {
     int sampleOffset = 0;
     long tick = 0;
+};
+
+/** Allocation-free tracker timing supplied to machines for one audio block. */
+struct MachineBlockTimingView
+{
+    const ModulationClockTick* ticks = nullptr;
+    std::size_t tickCount = 0;
+    int numSamples = 0;
+    bool overflow = false;
+    bool transportPlaying = false;
+    bool transportStarted = false;
+    bool transportStopped = false;
+    bool transportReset = false;
+};
+
+enum class ObservedNoteKind : unsigned char { noteOn, noteOff, allOff };
+
+/** Tonal note observed after sequencer dispatch to one stack. */
+struct ObservedStackNote
+{
+    int sampleOffset = 0;
+    unsigned short note = 0;
+    unsigned short velocity = 0;
+    std::size_t originatingCommandType = 0;
+    ObservedNoteKind kind = ObservedNoteKind::noteOn;
 };

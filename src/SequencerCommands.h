@@ -87,10 +87,16 @@ enum class CommandType : std::size_t {
     DrumSynth = 16,
     /** Four-operator Chowning-style FM synthesizer. */
     FmSynth = 17,
+    /** Capturing granular transformation effect. */
+    GranularFx = 18,
+    /** Bar-locked rhythmic granular looper. */
+    GrandadFx = 19,
+    /** Minimal, currently silent machine used as a stack-machine example. */
+    MykLang = 20,
 };
 
 /** Canonical command range. */
-inline constexpr CommandType kLastCommandType = CommandType::FmSynth;
+inline constexpr CommandType kLastCommandType = CommandType::MykLang;
 inline constexpr std::size_t kCommandTypeCount = static_cast<std::size_t>(kLastCommandType) + 1;
 
 constexpr bool isValidCommandTypeValue(std::size_t value)
@@ -113,6 +119,9 @@ constexpr bool isValidCommandTypeValue(std::size_t value)
         case CommandType::ModulationMatrix:
         case CommandType::DrumSynth:
         case CommandType::FmSynth:
+        case CommandType::GranularFx:
+        case CommandType::GrandadFx:
+        case CommandType::MykLang:
             return true;
     }
     return false;
@@ -148,9 +157,12 @@ constexpr MachineTypeTraits machineTraits(CommandType type) {
         case CommandType::DistortionFx: return { "DIST", "distortion", true, false, true, 5 };
         case CommandType::DelayFx: return { "DELAY", "delay", true, false, true, 6 };
         case CommandType::ChannelStripFx: return { "CHSTR", "channel strip", true, false, true, 7 };
-        case CommandType::AuxSend1Fx: return { "AUX1", "shared aux [1] reverb", true, false, true, 8 };
-        case CommandType::AuxSend2Fx: return { "AUX2", "shared aux [2] reverb", true, false, true, 9 };
-        case CommandType::FilterFx: return { "FILTER", "filter", true, false, true, 10 };
+        case CommandType::GranularFx: return { "CHOP", "granular transformation", true, false, true, 8 };
+        case CommandType::GrandadFx: return { "GRANDAD", "rhythmic granular looper", true, false, true, 9 };
+        case CommandType::MykLang: return { "LANG", "minimal MYKLANG example", false, false, true, 10 };
+        case CommandType::AuxSend1Fx: return { "AUX1", "shared aux [1] reverb", true, false, true, 11 };
+        case CommandType::AuxSend2Fx: return { "AUX2", "shared aux [2] reverb", true, false, true, 12 };
+        case CommandType::FilterFx: return { "FILTER", "filter", true, false, true, 13 };
         case CommandType::ToggleAux1: return { "TAUX1", "toggle aux [1] send", false, true, false, -1, true };
         case CommandType::ToggleAux2: return { "TAUX2", "toggle aux [2] send", false, true, false, -1, true };
         case CommandType::FilterCutoff: return { "COFF", "filter cutoff", false, true, false, -1, true };
@@ -160,7 +172,7 @@ constexpr MachineTypeTraits machineTraits(CommandType type) {
 }
 
 /** Slot types a stack can hold, in the order the slot-type cycle walks. */
-constexpr std::array<CommandType, 11> kSlotCycleTypes = {
+constexpr std::array<CommandType, 14> kSlotCycleTypes = {
     CommandType::MidiNote,
     CommandType::WavetableSynth,
     CommandType::Sampler,
@@ -169,6 +181,9 @@ constexpr std::array<CommandType, 11> kSlotCycleTypes = {
     CommandType::DistortionFx,
     CommandType::DelayFx,
     CommandType::ChannelStripFx,
+    CommandType::GranularFx,
+    CommandType::GrandadFx,
+    CommandType::MykLang,
     CommandType::AuxSend1Fx,
     CommandType::AuxSend2Fx,
     CommandType::FilterFx

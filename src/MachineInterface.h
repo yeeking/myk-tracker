@@ -124,6 +124,12 @@ public:
     }
     /** Gives an instrument the current stack modulation signals. Audio-thread only. */
     virtual void setModulationBlock(const ModulationBlockView* block) { (void)block; }
+    /** Supplies tracker boundaries and transport edges for the current block. */
+    virtual void setBlockTiming(const MachineBlockTimingView* timing) { (void)timing; }
+    /** Supplies tonal notes actually dispatched to this machine's stack. */
+    virtual void scheduleObservedNotes(const std::vector<ObservedStackNote>& notes) { (void)notes; }
+    /** Notifies effects when stack processing is bypassed or restored. */
+    virtual void setProcessingEnabled(bool enabled) { (void)enabled; }
     /** Binds a song-level focus slot to a machine-owned stable control key.
         Called off the audio thread; machines retain only numeric bindings. */
     virtual void setFocusedParameterBinding(std::size_t slot, const std::string& key)

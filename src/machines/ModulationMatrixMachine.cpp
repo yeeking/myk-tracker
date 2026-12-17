@@ -56,9 +56,10 @@ void ModulationMatrixMachine::prepareToPlay(double sampleRate, int samplesPerBlo
 {
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     for (auto& buffer : buffers) buffer.assign(static_cast<std::size_t>(juce::jmax(1, samplesPerBlock)), 0.0f);
-    for (std::size_t i = 0; i < buffers.size(); ++i) blockView.values[i] = buffers[i].data();
+    for (auto& buffer : pulseBuffers) buffer.assign(static_cast<std::size_t>(juce::jmax(1, samplesPerBlock)), 0);
+    for (std::size_t i = 0; i < buffers.size(); ++i) { blockView.values[i] = buffers[i].data(); blockView.pulses[i] = pulseBuffers[i].data(); }
 }
-void ModulationMatrixMachine::releaseResources() { for (auto& buffer : buffers) buffer.clear(); blockView = {}; }
+void ModulationMatrixMachine::releaseResources() { for (auto& buffer : buffers) buffer.clear(); for (auto& buffer : pulseBuffers) buffer.clear(); blockView = {}; }
 void ModulationMatrixMachine::resetClockDividers() noexcept { dividerCounters.fill(0); }
 float ModulationMatrixMachine::pitchRatio(float normalised, float octaveRange) noexcept
 {
@@ -147,15 +148,22 @@ void ModulationMatrixMachine::processModulationBlock(int samples, bool enabled, 
     {
         // Null destinations also cover consumers which read sample pointers directly.
         blockView.values.fill(nullptr);
+        blockView.pulses.fill(nullptr);
         for (const auto& note : notes)
             if (note.sampleOffset < samples) lastNote = note.note;
         for (auto& value : latestLfoValues) value.store(0.0f, std::memory_order_relaxed);
         return;
     }
     for (std::size_t d = 0; d < buffers.size(); ++d)
+    {
         blockView.values[d] = (!isLfoFrequencyDestination(static_cast<ModulationDestination>(d))
                                && compiledRouteCount[d] > 0)
             ? buffers[d].data() : nullptr;
+        bool hasPulseRoute = false;
+        for (int route = 0; route < compiledRouteCount[d]; ++route)
+            hasPulseRoute = hasPulseRoute || isPulseSource(static_cast<ModulationSource>(compiledRoutes[d][static_cast<std::size_t>(route)].source));
+        blockView.pulses[d] = hasPulseRoute ? pulseBuffers[d].data() : nullptr;
+    }
 
     std::array<float, 4> baseRates {};
     std::array<Waveform, 4> blockWaveforms {};
@@ -220,7 +228,18 @@ void ModulationMatrixMachine::processModulationBlock(int samples, bool enabled, 
         for (std::size_t d = 0; d < kModulationDestinationCount; ++d)
             if (!isLfoFrequencyDestination(static_cast<ModulationDestination>(d))
                 && compiledRouteCount[d] > 0)
+            {
                 buffers[d][static_cast<std::size_t>(sample)] = routeSum(static_cast<ModulationDestination>(d), lfos, clocks, notePulse, true);
+                bool pulse = false;
+                for (int routeIndex = 0; routeIndex < compiledRouteCount[d] && !pulse; ++routeIndex)
+                {
+                    const auto& route = compiledRoutes[d][static_cast<std::size_t>(routeIndex)];
+                    const auto source = static_cast<ModulationSource>(route.source);
+                    pulse = isPulseSource(source)
+                        && route.depth * sourceValue(source, static_cast<ModulationDestination>(d), lfos, clocks, notePulse) > 0.0f;
+                }
+                pulseBuffers[d][static_cast<std::size_t>(sample)] = pulse ? 1 : 0;
+            }
     }
     for (int i = 0; i < 4; ++i) latestLfoValues[static_cast<std::size_t>(i)].store(enabled ? displayedValues[static_cast<std::size_t>(i)] : 0.0f, std::memory_order_relaxed);
 }
@@ -243,8 +262,14 @@ const char* ModulationMatrixMachine::destinationLabel(ModulationDestination dest
     static constexpr const char* focusLabels[] = { "F01", "F02", "F03", "F04", "F05", "F06", "F07", "F08", "F09", "F10", "F11", "F12", "F13", "F14", "F15", "F16" };
     const auto index = static_cast<std::size_t>(destination);
     if (index >= static_cast<std::size_t>(ModulationDestination::focus1)
-        && index < static_cast<std::size_t>(ModulationDestination::count))
+        && index <= static_cast<std::size_t>(ModulationDestination::focus16))
         return focusLabels[index - static_cast<std::size_t>(ModulationDestination::focus1)];
+    static constexpr const char* granularLabels[] = { "G REC", "G PLAY", "G NEXT", "G TRG", "G FRZ", "G STR", "G END", "G POS", "G LEN", "G CNT", "G PIT", "G SPD", "G SPR", "G SMR", "G SHM", "G HRM", "G SCT", "G FLW" };
+    static constexpr const char* grandadLabels[] = { "D REC", "D PLAY", "D STOP", "D LEN", "D PLO", "D PHI", "D RND" };
+    if (index >= static_cast<std::size_t>(ModulationDestination::grandadRecord))
+        return grandadLabels[index - static_cast<std::size_t>(ModulationDestination::grandadRecord)];
+    if (index >= static_cast<std::size_t>(ModulationDestination::granularRecord))
+        return granularLabels[index - static_cast<std::size_t>(ModulationDestination::granularRecord)];
     return labels[index];
 }
 std::vector<ModulationDestination> ModulationMatrixMachine::visibleDestinations() const
@@ -259,6 +284,14 @@ std::vector<ModulationDestination> ModulationMatrixMachine::visibleDestinations(
     if (mask & 8u)
         add(ModulationDestination::delayTime);
     if (mask & 16u) { add(ModulationDestination::fmPitch); add(ModulationDestination::fmIndex); add(ModulationDestination::fmFeedback); add(ModulationDestination::fmColor); }
+    if (mask & 32u)
+        for (std::size_t destination = static_cast<std::size_t>(ModulationDestination::granularRecord);
+             destination <= static_cast<std::size_t>(ModulationDestination::granularFlow); ++destination)
+            add(static_cast<ModulationDestination>(destination));
+    if (mask & 64u)
+        for (std::size_t destination = static_cast<std::size_t>(ModulationDestination::grandadRecord);
+             destination <= static_cast<std::size_t>(ModulationDestination::grandadRandomStart); ++destination)
+            add(static_cast<ModulationDestination>(destination));
     const auto focusMask = focusedDestinationMask.load(std::memory_order_acquire);
     for (std::size_t slot = 0; slot < kFocusedModulationDestinationCount; ++slot)
         if ((focusMask & (1u << slot)) != 0)
@@ -360,7 +393,7 @@ bool ModulationMatrixMachine::clearCell(int row, int col)
 
 void ModulationMatrixMachine::getStateInformation(juce::MemoryBlock& out)
 {
-    auto* root = new juce::DynamicObject(); root->setProperty("version", 6);
+    auto* root = new juce::DynamicObject(); root->setProperty("version", 8);
     const auto setArray = [root](const char* name, const auto& values) { juce::Array<juce::var> array; for (const auto& value : values) array.add(value.load()); root->setProperty(name, array); };
     setArray("wave", waveforms); setArray("coarse", coarse); setArray("fine", fine); setArray("div", dividers);
     juce::Array<juce::var> routes; for (const auto& row : depths) for (const auto& value : row) routes.add(value.load()); root->setProperty("routes", routes);
@@ -382,14 +415,17 @@ void ModulationMatrixMachine::setStateInformation(const void* data, int size)
     {
         constexpr std::size_t oldDestinationCount = 14;
         constexpr std::size_t version5DestinationCount = 18;
-        const int version = static_cast<int>(parsed.getProperty("version", 4));
+        constexpr std::size_t version6DestinationCount = 34;
+        constexpr std::size_t version7DestinationCount = static_cast<std::size_t>(ModulationDestination::grandadRecord);
+        const auto routeCount = static_cast<std::size_t>(array->size());
+        std::size_t stride = kModulationDestinationCount;
+        if (routeCount == kModulationSourceCount * oldDestinationCount) stride = oldDestinationCount;
+        else if (routeCount == kModulationSourceCount * version5DestinationCount) stride = version5DestinationCount;
+        else if (routeCount == kModulationSourceCount * version6DestinationCount) stride = version6DestinationCount;
+        else if (routeCount == kModulationSourceCount * version7DestinationCount) stride = version7DestinationCount;
         for (std::size_t source = 0; source < kModulationSourceCount; ++source) for (std::size_t destination = 0; destination < kModulationDestinationCount; ++destination)
         {
-            if (version < 5 && destination >= oldDestinationCount)
-                continue;
-            if (version == 5 && destination >= version5DestinationCount)
-                continue;
-            const auto stride = version < 5 ? oldDestinationCount : version == 5 ? version5DestinationCount : kModulationDestinationCount;
+            if (destination >= stride) continue;
             const auto index = source * stride + destination;
             if (index < static_cast<std::size_t>(array->size())) depths[source][destination] = juce::jlimit(-100, 100, static_cast<int>(array->getReference(static_cast<int>(index))));
         }

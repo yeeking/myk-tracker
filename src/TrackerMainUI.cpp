@@ -13,6 +13,8 @@
 #include "machines/CurvedAdsr.h"
 #include "machines/DrumSynthMachine.h"
 #include "machines/FmSynthMachine.h"
+#include "machines/GranularFxMachine.h"
+#include "machines/GrandadFxMachine.h"
 #include "machines/ModulationMatrixMachine.h"
 #include <algorithm>
 #include <cmath>
@@ -59,6 +61,9 @@ bool isSimpleMachineDetail(CommandType type)
 {
     return type == CommandType::DrumSynth
         || type == CommandType::FmSynth
+        || type == CommandType::GranularFx
+        || type == CommandType::GrandadFx
+        || type == CommandType::MykLang
         || type == CommandType::DistortionFx
         || type == CommandType::DelayFx
         || type == CommandType::FilterFx
@@ -1416,6 +1421,97 @@ void TrackerMainUI::prepareMachineConfigView()
     if (detailType.has_value() && isSimpleMachineDetail(detailType.value()))
     {
         auto machineBoxes = seqEditor->getMachineCells();
+        GranularFxMachine* granular = nullptr;
+        GrandadFxMachine* grandad = nullptr;
+        if (detailType.value() == CommandType::GranularFx)
+        {
+            granular = dynamic_cast<GranularFxMachine*>(
+                audioProcessor.getMachine(CommandType::GranularFx, static_cast<std::size_t>(machineId)));
+            // CHOP owns eight unified control columns. Its display-only
+            // monitor rack adds four more without participating in cursor,
+            // Focus or MCP grids.
+            const std::size_t panelRows = 17;
+            machineBoxes.resize(12, std::vector<UIBox>(panelRows));
+            for (std::size_t col = 0; col < machineBoxes.size(); ++col)
+                machineBoxes[col].resize(panelRows);
+            const auto panelCell = [&machineBoxes, this](int col, int row, const std::string& text,
+                                                         juce::Colour fill, bool active = false)
+            {
+                auto& cell = machineBoxes[static_cast<std::size_t>(col)][static_cast<std::size_t>(row)];
+                cell.kind = UIBox::Kind::TrackerCell;
+                cell.text = text;
+                cell.isDisabled = true;
+                cell.useCustomFillColour = true;
+                cell.customFillArgb = fill.getARGB();
+                cell.useCustomTextColour = true;
+                cell.customTextArgb = (active ? palette.textPrimary : palette.seqConfigTextMuted).getARGB();
+            };
+            const juce::Colour panelFill = palette.gridEmpty.darker(0.45f);
+            for (int col = 8; col < 12; ++col)
+                for (int row = 0; row < 17; ++row)
+                    panelCell(col, row, {}, panelFill);
+            if (granular != nullptr)
+            {
+                std::array<int, GranularFxMachine::kUiVoiceGroups> voiceGroups {};
+                granular->getUiVoiceGroups(voiceGroups);
+                const auto roleName = [](int role)
+                {
+                    switch (role) { case 1: return "REC"; case 2: return "PLAY"; case 3: return "OLD"; case 5: return "READY"; default: return "EMPTY"; }
+                };
+                for (int bank = 0; bank < 2; ++bank)
+                {
+                    GranularFxMachine::UiBankView view;
+                    granular->getUiBankView(bank, view);
+                    const int header = bank == 0 ? 0 : 8;
+                    panelCell(8, header, std::string("BANK ") + char('A' + bank), palette.gridEmpty, true);
+                    panelCell(9, header, roleName(view.role), view.role == 1 ? palette.textWarning.withAlpha(0.25f) : panelFill, view.role != 0);
+                    panelCell(10, header, view.regionCount > 0 ? "CH " + std::to_string(view.selectedRegion + 1) + "/" + std::to_string(view.regionCount) : "--", panelFill, view.regionCount > 0);
+                    panelCell(11, header, bank == 0 ? "LIVE" : "BUF", panelFill);
+                }
+                for (int group = 0; group < GranularFxMachine::kUiVoiceGroups; ++group)
+                {
+                    const int col = 8 + group % 4, row = 15 + group / 4;
+                    const int count = voiceGroups[static_cast<std::size_t>(group)];
+                    const float amount = static_cast<float>(count) / 8.0f;
+                    panelCell(col, row, "G" + std::to_string(group + 1) + " " + std::to_string(count),
+                              palette.gridEmpty.interpolatedWith(palette.statusOk, amount * 0.28f), count > 0);
+                    auto& lamp = machineBoxes[static_cast<std::size_t>(col)][static_cast<std::size_t>(row)];
+                    lamp.hasValueScale = true;
+                    lamp.valueNorm = amount;
+                }
+            }
+        }
+        if (detailType.value() == CommandType::GrandadFx)
+        {
+            grandad = dynamic_cast<GrandadFxMachine*>(
+                audioProcessor.getMachine(CommandType::GrandadFx, static_cast<std::size_t>(machineId)));
+            constexpr std::size_t panelRows = 8;
+            machineBoxes.resize(8, std::vector<UIBox>(panelRows));
+            for (auto& column : machineBoxes) column.resize(panelRows);
+            const juce::Colour panelFill = palette.gridEmpty.darker(0.45f);
+            for (int column = 4; column < 8; ++column)
+                for (int row = 0; row < 8; ++row)
+                {
+                    auto& cell = machineBoxes[static_cast<std::size_t>(column)][static_cast<std::size_t>(row)];
+                    cell.kind = UIBox::Kind::TrackerCell; cell.text = {}; cell.isDisabled = true;
+                    cell.useCustomFillColour = true; cell.customFillArgb = panelFill.getARGB();
+                }
+            if (grandad != nullptr)
+            {
+                GrandadFxMachine::UiView view; grandad->getUiView(view);
+                const auto panelCell = [&machineBoxes, this](int column, int row, const std::string& text, bool active = false)
+                {
+                    auto& cell = machineBoxes[static_cast<std::size_t>(column)][static_cast<std::size_t>(row)];
+                    cell.text = text; cell.useCustomTextColour = true;
+                    cell.customTextArgb = (active ? palette.textPrimary : palette.seqConfigTextMuted).getARGB();
+                };
+                panelCell(4, 0, "BUFFER", view.valid); panelCell(5, 0, view.captureState == 2 ? "REC" : view.valid ? "READY" : "EMPTY", view.valid);
+                panelCell(6, 0, view.playState == 2 ? "PLAY" : "STOP", view.playState == 2); panelCell(7, 0, "V " + std::to_string(view.activeVoices), view.activeVoices > 0);
+                panelCell(4, 7, "SEC " + (view.currentSection >= 0 ? std::to_string(view.currentSection + 1) : "--"), view.currentSection >= 0);
+                panelCell(5, 7, "SYNC " + std::to_string(view.alignmentOffsetMilliseconds), view.alignmentOffsetSamples != 0);
+                panelCell(6, 7, view.droppedVoices > 0 ? "DROP" : "BAR", view.droppedVoices > 0);
+            }
+        }
         markFocused(machineBoxes);
         TrackerUIComponent::Style style;
         style.background = palette.background;
@@ -1433,6 +1529,79 @@ void TrackerMainUI::prepareMachineConfigView()
             uiComponent.setCellSize(1.15f, 0.68f);
 
         std::size_t rowsBeforeScope = baseRows;
+        if (granular != nullptr)
+        {
+            for (int bank = 0; bank < 2; ++bank)
+            {
+                GranularFxMachine::UiBankView view;
+                granular->getUiBankView(bank, view);
+                const float top = bank == 0 ? 1.0f : 9.0f;
+                const float bottom = bank == 0 ? 8.0f : 15.0f;
+                TrackerUIComponent::Trace low, high;
+                low.colStart = high.colStart = 8.0f; low.colEnd = high.colEnd = 12.0f;
+                low.rowTop = high.rowTop = top; low.rowBottom = high.rowBottom = bottom;
+                low.color = palette.textPrimary.withAlpha(0.55f);
+                high.color = palette.gridNote.withAlpha(0.8f);
+                low.lineWidth = high.lineWidth = 1.3f;
+                low.samples.assign(view.minimum.begin(), view.minimum.end());
+                high.samples.assign(view.maximum.begin(), view.maximum.end());
+                low.cacheId = "chop-wave-low/" + std::to_string(machineId) + "/" + std::to_string(bank);
+                high.cacheId = "chop-wave-high/" + std::to_string(machineId) + "/" + std::to_string(bank);
+                const auto revision = static_cast<std::uint64_t>(std::lround(view.recorded * 1000.0f))
+                    + static_cast<std::uint64_t>(view.regionCount) * 4096u;
+                low.cacheRevision = high.cacheRevision = revision;
+                if (view.playhead >= 0.0f)
+                {
+                    TrackerUIComponent::Trace::Marker marker;
+                    marker.position = view.playhead; marker.sample = 0.0f;
+                    marker.color = palette.gridPlayhead; marker.size = 0.18f;
+                    high.markers.push_back(marker);
+                }
+                for (int region = 0; region < view.regionCount; ++region)
+                {
+                    TrackerUIComponent::Trace boundary;
+                    const float position = view.regionStart[static_cast<std::size_t>(region)];
+                    boundary.colStart = 8.0f + position * 4.0f - 0.004f;
+                    boundary.colEnd = 8.0f + position * 4.0f + 0.004f;
+                    boundary.rowTop = top; boundary.rowBottom = bottom;
+                    boundary.samples = { -1.0f, 1.0f };
+                    boundary.color = region == view.selectedRegion ? palette.sequenceEntryArmedCursor : palette.textPrimary.withAlpha(0.28f);
+                    boundary.lineWidth = region == view.selectedRegion ? 2.5f : 1.0f;
+                    currentTraces.push_back(std::move(boundary));
+                }
+                currentTraces.push_back(std::move(low));
+                currentTraces.push_back(std::move(high));
+            }
+        }
+        if (grandad != nullptr)
+        {
+            GrandadFxMachine::UiView view; grandad->getUiView(view);
+            TrackerUIComponent::Trace low, high;
+            low.colStart = high.colStart = 4.0f; low.colEnd = high.colEnd = 8.0f;
+            low.rowTop = high.rowTop = 1.0f; low.rowBottom = high.rowBottom = 7.0f;
+            low.color = palette.textPrimary.withAlpha(0.55f); high.color = palette.gridNote.withAlpha(0.8f);
+            low.lineWidth = high.lineWidth = 1.3f;
+            low.samples.assign(view.minimum.begin(), view.minimum.end()); high.samples.assign(view.maximum.begin(), view.maximum.end());
+            low.cacheId = "grandad-wave-low/" + std::to_string(machineId); high.cacheId = "grandad-wave-high/" + std::to_string(machineId);
+            low.cacheRevision = high.cacheRevision = static_cast<std::uint64_t>(view.valid)
+                + static_cast<std::uint64_t>(view.captureState) * 16u
+                + static_cast<std::uint64_t>(view.beatCount) * 256u
+                + static_cast<std::uint64_t>(view.alignmentOffsetSamples + 4096) * 4096u;
+            for (int boundary = 1; boundary + 1 < view.beatCount; ++boundary)
+            {
+                TrackerUIComponent::Trace bar;
+                const float position = view.beatPositions[static_cast<std::size_t>(boundary)];
+                bar.colStart = 4.0f + position * 4.0f - 0.003f; bar.colEnd = 4.0f + position * 4.0f + 0.003f;
+                bar.rowTop = 1.0f; bar.rowBottom = 7.0f; bar.samples = { -1.0f, 1.0f }; bar.color = palette.textPrimary.withAlpha(0.15f); currentTraces.push_back(std::move(bar));
+            }
+            if (view.writeHead >= 0.0f || view.playHead >= 0.0f)
+            {
+                TrackerUIComponent::Trace::Marker marker;
+                marker.position = view.writeHead >= 0.0f ? view.writeHead : view.playHead; marker.sample = 0.0f;
+                marker.color = view.writeHead >= 0.0f ? palette.gridPlayhead : palette.sequenceEntryArmedCursor; marker.size = 0.18f; high.markers.push_back(marker);
+            }
+            currentTraces.push_back(std::move(low)); currentTraces.push_back(std::move(high));
+        }
         if (detail == CommandType::FilterFx)
         {
             auto& previewCache = filterEnvelopePreviewCaches[machineId];

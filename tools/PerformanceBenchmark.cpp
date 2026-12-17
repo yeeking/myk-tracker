@@ -13,7 +13,7 @@ constexpr int kWarmupBlocks = 512;
 
 const char* stageName(PerformanceMetrics::Stage stage)
 {
-    static constexpr const char* names[] = { "callback", "sequencing", "modulation", "sampler", "wavetable", "drum", "fm", "distortion", "delay", "channel", "filter", "aux1", "aux2", "scope_meter", "master" };
+    static constexpr const char* names[] = { "callback", "sequencing", "modulation", "sampler", "wavetable", "drum", "fm", "distortion", "delay", "channel", "granular", "grandad", "filter", "aux1", "aux2", "scope_meter", "master" };
     return names[static_cast<std::size_t>(stage)];
 }
 
@@ -31,11 +31,11 @@ void setEnabled(TrackerMainProcessor& processor, std::size_t stack, bool enabled
             processor.toggleMachineEnabledInStack(stack, slot);
 }
 
-void configureScene(TrackerMainProcessor& processor, bool stress, bool effects, bool modulation, CommandType source)
+void configureScene(TrackerMainProcessor& processor, bool stress, bool effects, bool modulation, CommandType source, int activeStacks)
 {
     for (std::size_t stack = 0; stack < processor.getMachineStackCount(); ++stack)
     {
-        if (stack == 0 || stress)
+        if (static_cast<int>(stack) < activeStacks)
         {
             addAllMachines(processor, stack);
             const auto types = processor.getMachineStackTypes(stack);
@@ -129,13 +129,37 @@ Result runScenario(const juce::String& name, double sampleRate, int blockSize,
     TrackerMainProcessor processor;
     processor.setInternalClockEnabled(true);
     processor.prepareToPlay(sampleRate, blockSize);
-    configureScene(processor, stress, effects, modulation, source);
+    const bool granularScene = name.startsWith("granular_");
+    const int activeStacks = name == "granular_four_stack" ? 4 : stress ? static_cast<int>(processor.getMachineStackCount()) : 1;
+    configureScene(processor, stress, effects, modulation, source, activeStacks);
+    if (granularScene)
+    {
+        processor.toggleSongPlayback();
+        for (int stack = 0; stack < activeStacks; ++stack)
+            if (auto* chop = dynamic_cast<GranularFxMachine*>(processor.getMachine(CommandType::GranularFx, static_cast<std::size_t>(stack))))
+            {
+                auto controls = chop->getControlBoxes({});
+                if (controls.size() > 1 && controls[1].size() > 4)
+                {
+                    controls[1][1].onInsert(1.0); controls[1][2].onInsert(1.0);
+                    if (name != "granular_idle") controls[1][0].onInsert(1.0);
+                    if (name != "granular_capture") controls[1][6].onInsert(name == "granular_idle" ? 0.0 : 2.0);
+                }
+            }
+    }
     juce::AudioBuffer<float> buffer(2, blockSize);
     juce::MidiBuffer midi;
     for (int block = 0; block < kWarmupBlocks; ++block)
     {
         buffer.clear(); scheduleNotes(processor, stress, source, block); processor.processBlock(buffer, midi);
     }
+    if (granularScene && name != "granular_capture" && name != "granular_idle")
+        for (int stack = 0; stack < activeStacks; ++stack)
+            if (auto* chop = dynamic_cast<GranularFxMachine*>(processor.getMachine(CommandType::GranularFx, static_cast<std::size_t>(stack))))
+            {
+                auto controls = chop->getControlBoxes({}); controls[1][3].onInsert(1.0);
+                if (name == "granular_dense_mod" || name == "granular_stress_8x64") controls[3][1].onInsert(64.0);
+            }
     auto& metrics = processor.getPerformanceMetrics();
     metrics.reset(); metrics.setEnabled(true);
     for (int block = 0; block < kBlocks; ++block)
@@ -194,12 +218,18 @@ int main(int argc, char* argv[])
     csv << "scenario,sample_rate,block_size,stage,calls,mean_us,max_us,callback_p95_us,callback_p99_us,callback_max_us,deadline_us,mean_deadline_percent\n";
     report << "# MYK Tracker Dynamic Audio Benchmark\n\nThis is a deterministic offline audio-callback benchmark. It measures CPU time, not real device xruns or OpenGL rendering.\n\n";
     json << "{\n \"results\":[\n";
-    const std::array<std::tuple<const char*, bool, bool, bool, CommandType>, 9> scenarios {{
+    const std::array<std::tuple<const char*, bool, bool, bool, CommandType>, 15> scenarios {{
         { "wave_only", false, false, false, CommandType::WavetableSynth }, { "typical_effects", false, true, false, CommandType::WavetableSynth },
         { "typical_modulation", false, true, true, CommandType::WavetableSynth }, { "stress_all_stacks", true, true, true, CommandType::WavetableSynth },
         { "drum_only", false, false, false, CommandType::DrumSynth }, { "drum_typical_effects", false, true, false, CommandType::DrumSynth },
         { "drum_stress_all_stacks", true, true, true, CommandType::DrumSynth },
-        { "fm_only", false, false, false, CommandType::FmSynth }, { "fm_stress_all_stacks", true, true, true, CommandType::FmSynth }
+        { "fm_only", false, false, false, CommandType::FmSynth }, { "fm_stress_all_stacks", true, true, true, CommandType::FmSynth },
+        { "granular_idle", false, true, false, CommandType::WavetableSynth },
+        { "granular_capture", false, true, false, CommandType::WavetableSynth },
+        { "granular_typical_chop", false, true, false, CommandType::WavetableSynth },
+        { "granular_four_stack", true, true, false, CommandType::WavetableSynth },
+        { "granular_dense_mod", false, true, true, CommandType::WavetableSynth },
+        { "granular_stress_8x64", true, true, true, CommandType::WavetableSynth }
     }};
     struct ScenarioRun { const char* name; double rate; int blockSize; bool stress; bool effects; bool modulation; CommandType source; };
     std::vector<ScenarioRun> runs;
@@ -211,6 +241,9 @@ int main(int argc, char* argv[])
         {
             runs.push_back({ "fm_only", rate, blockSize, false, false, false, CommandType::FmSynth });
             runs.push_back({ "fm_stress_all_stacks", rate, blockSize, true, true, true, CommandType::FmSynth });
+            runs.push_back({ "granular_typical_chop", rate, blockSize, false, true, false, CommandType::WavetableSynth });
+            runs.push_back({ "granular_four_stack", rate, blockSize, true, true, false, CommandType::WavetableSynth });
+            runs.push_back({ "granular_stress_8x64", rate, blockSize, true, true, true, CommandType::WavetableSynth });
         }
     for (std::size_t index = 0; index < runs.size(); ++index)
     {

@@ -61,6 +61,7 @@ private:
     std::array<std::array<Route, kModulationSourceCount>, kModulationDestinationCount> compiledRoutes {};
     std::array<int, kModulationDestinationCount> compiledRouteCount {};
     std::array<std::vector<float>, kModulationDestinationCount> buffers;
+    std::array<std::vector<unsigned char>, kModulationDestinationCount> pulseBuffers;
     ModulationBlockView blockView;
     std::array<double, 4> phases {};
     std::array<float, 4> heldValues {};

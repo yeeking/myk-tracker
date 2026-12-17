@@ -112,6 +112,9 @@ src/Sequencer.cpp src/SequencerEditor.cpp src/SequencerEditorMachine.cpp src/Seq
     src/machines/WavetableSynthMachine.cpp
     src/machines/DrumSynthMachine.cpp
     src/machines/FmSynthMachine.cpp
+    src/machines/GranularFxMachine.cpp
+    src/machines/GrandadFxMachine.cpp
+    src/machines/MykLangMachine.cpp
     src/machines/WaveshaperDistortionMachine.cpp
     src/machines/DelayFxMachine.cpp
     src/machines/ChannelStripMachine.cpp
@@ -271,6 +274,89 @@ if (BUILD_TESTING)
         juce::juce_recommended_config_flags
         juce::juce_recommended_warning_flags)
     add_test(NAME fm-synth-tests COMMAND fm-synth-tests)
+
+    juce_add_console_app(granular-fx-tests PRODUCT_NAME "Granular FX Tests")
+    juce_generate_juce_header(granular-fx-tests)
+    target_sources(granular-fx-tests PRIVATE
+        tests/GranularFxTests.cpp
+        src/machines/GranularFxMachine.cpp)
+    target_include_directories(granular-fx-tests PRIVATE src src/machines)
+    target_compile_features(granular-fx-tests PRIVATE cxx_std_17)
+    target_compile_definitions(granular-fx-tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(granular-fx-tests PRIVATE
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+    add_test(NAME granular-fx-tests COMMAND granular-fx-tests)
+
+    juce_add_console_app(grandad-fx-tests PRODUCT_NAME "GRANDAD FX Tests")
+    juce_generate_juce_header(grandad-fx-tests)
+    target_sources(grandad-fx-tests PRIVATE
+        tests/GrandadFxTests.cpp
+        src/machines/GrandadFxMachine.cpp)
+    target_include_directories(grandad-fx-tests PRIVATE src src/machines)
+    target_compile_features(grandad-fx-tests PRIVATE cxx_std_17)
+    target_compile_definitions(grandad-fx-tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(grandad-fx-tests PRIVATE
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+    add_test(NAME grandad-fx-tests COMMAND grandad-fx-tests)
+
+    juce_add_console_app(grandad-render PRODUCT_NAME "GRANDAD Render")
+    juce_generate_juce_header(grandad-render)
+    target_sources(grandad-render PRIVATE
+        tools/GrandadFxRender.cpp
+        src/machines/GrandadFxMachine.cpp
+        src/machines/DrumSynthMachine.cpp)
+    target_include_directories(grandad-render PRIVATE src src/machines)
+    target_compile_features(grandad-render PRIVATE cxx_std_17)
+    target_compile_definitions(grandad-render PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(grandad-render PRIVATE
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+
+    juce_add_console_app(granular-processor-tests PRODUCT_NAME "Granular Processor Tests")
+    target_sources(granular-processor-tests PRIVATE tests/GranularProcessorTests.cpp)
+    target_include_directories(granular-processor-tests PRIVATE
+        src src/machines
+        "${CMAKE_CURRENT_SOURCE_DIR}/libs/JUCE/modules"
+        "${CMAKE_CURRENT_BINARY_DIR}/myk-tracker-plug_artefacts/JuceLibraryCode")
+    target_compile_features(granular-processor-tests PRIVATE cxx_std_17)
+    target_compile_definitions(granular-processor-tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(granular-processor-tests PRIVATE
+        $<LINK_ONLY:myk-tracker-plug>
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+    add_test(NAME granular-processor-tests COMMAND granular-processor-tests)
+
+    juce_add_console_app(grandad-processor-tests PRODUCT_NAME "GRANDAD Processor Tests")
+    target_sources(grandad-processor-tests PRIVATE tests/GrandadProcessorTests.cpp)
+    target_include_directories(grandad-processor-tests PRIVATE
+        src src/machines
+        "${CMAKE_CURRENT_SOURCE_DIR}/libs/JUCE/modules"
+        "${CMAKE_CURRENT_BINARY_DIR}/myk-tracker-plug_artefacts/JuceLibraryCode")
+    target_compile_features(grandad-processor-tests PRIVATE cxx_std_17)
+    target_compile_definitions(grandad-processor-tests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(grandad-processor-tests PRIVATE
+        $<LINK_ONLY:myk-tracker-plug>
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
+    add_test(NAME grandad-processor-tests COMMAND grandad-processor-tests)
+
+    juce_add_console_app(granular-fx-render PRODUCT_NAME "Granular FX Render")
+    juce_generate_juce_header(granular-fx-render)
+    target_sources(granular-fx-render PRIVATE
+        tools/GranularFxRender.cpp
+        src/machines/GranularFxMachine.cpp)
+    target_include_directories(granular-fx-render PRIVATE src src/machines)
+    target_compile_features(granular-fx-render PRIVATE cxx_std_17)
+    target_compile_definitions(granular-fx-render PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(granular-fx-render PRIVATE
+        juce::juce_audio_utils
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_warning_flags)
 
     juce_add_console_app(drum-synth-render PRODUCT_NAME "Drum Synth Render")
     juce_generate_juce_header(drum-synth-render)

@@ -31,6 +31,9 @@
 #include "machines/WavetableSynthMachine.h"
 #include "machines/DrumSynthMachine.h"
 #include "machines/FmSynthMachine.h"
+#include "machines/GranularFxMachine.h"
+#include "machines/GrandadFxMachine.h"
+#include "machines/MykLangMachine.h"
 #include "machines/WaveshaperDistortionMachine.h"
 #include "machines/DelayFxMachine.h"
 #include "machines/ChannelStripMachine.h"
@@ -371,6 +374,8 @@ private:
         double durationTicks = 0.0;
         bool isNoteOff = false;
         int samplePosition = 0;
+        CommandType originatingType = CommandType::MidiNote;
+        bool isAllOff = false;
     };
     /** Pending + scratch buffers for one note-event pipeline (message-thread enqueue, audio-thread drain). */
     struct NoteEventQueue
@@ -415,6 +420,9 @@ private:
         std::unique_ptr<WavetableSynthMachine> wavetableSynth;
         std::unique_ptr<DrumSynthMachine> drumSynth;
         std::unique_ptr<FmSynthMachine> fmSynth;
+        std::unique_ptr<GranularFxMachine> granularFx;
+        std::unique_ptr<GrandadFxMachine> grandadFx;
+        std::unique_ptr<MykLangMachine> mykLang;
         std::unique_ptr<WaveshaperDistortionMachine> distortionFx;
         std::unique_ptr<DelayFxMachine> delayFx;
         std::unique_ptr<ChannelStripMachine> channelStripFx;
@@ -434,6 +442,8 @@ private:
         /** Filter-sweep notes distributed into the current block, sorted by sample offset. */
         std::vector<MachineScheduledNote> filterBlockNotes;
         std::vector<MachineScheduledNote> modulationBlockNotes;
+        /** Aggregate tonal notes delivered to this stack for CHOP harmony. */
+        std::vector<ObservedStackNote> observedBlockNotes;
         bool audioProcessingActive = false;
         bool samplerProcessingActive = false;
         bool wavetableProcessingActive = false;
@@ -467,6 +477,9 @@ private:
             f(*wavetableSynth);
             f(*drumSynth);
             f(*fmSynth);
+            f(*granularFx);
+            f(*grandadFx);
+            f(*mykLang);
             f(*distortionFx);
             f(*delayFx);
             f(*channelStripFx);
@@ -495,10 +508,13 @@ private:
     NoteEventQueue fmEvents;
     NoteEventQueue filterEvents;
     NoteEventQueue modulationEvents;
+    NoteEventQueue observedEvents;
     static constexpr std::size_t kMaxModulationClockTicks = 256;
     std::array<ModulationClockTick, kMaxModulationClockTicks> modulationClockTicks {};
     std::size_t modulationClockTickCount = 0;
     int currentTickSampleOffset = 0;
+    bool transportStartedThisBlock = false;
+    bool transportStoppedThisBlock = false;
     std::vector<MachineStack> machineStacks;
     SharedAuxBus auxBus1;
     SharedAuxBus auxBus2;
@@ -607,7 +623,7 @@ private:
     static MachineStack::SlotState makeDefaultSlotState(CommandType type);
     /** (property key, machine) pairs for state save/restore. The persisted names
         are part of the plugin state format; do not rename. */
-    static std::array<std::pair<const char*, MachineInterface*>, 9> stackMachineStateEntries(MachineStack& stack);
+    static std::array<std::pair<const char*, MachineInterface*>, 12> stackMachineStateEntries(MachineStack& stack);
     static bool isAuxSendType(CommandType type);
     static bool slotSupportsReturnLevel(CommandType type);
     static bool slotAllowsDuplicate(CommandType type);
@@ -646,7 +662,11 @@ private:
                           unsigned short note,
                           unsigned short velocity,
                           double durInTicks,
-                          bool isNoteOff = false);
+                          bool isNoteOff = false,
+                          CommandType originatingType = CommandType::MidiNote);
+    void enqueueObservedNote(std::size_t stackIndex, unsigned short note, unsigned short velocity,
+                             double durationTicks, bool held, CommandType originatingType);
+    void distributeObservedEvents(int blockStartSample, int blockEndSample);
     /** Delivers queued note events that fall inside the current block and keeps the
         per-stack delivery vector sorted for the machine's cursor walk. */
     void distributeNoteEvents(NoteEventQueue& queue,
@@ -662,7 +682,8 @@ private:
                                   double durInTicks,
                                   std::size_t startSlotIndex = 0,
                                   bool held = false,
-                                  bool gateSampler = false);
+                                  bool gateSampler = false,
+                                  CommandType originatingType = CommandType::MidiNote);
     void allNotesOffForStack(std::size_t stackIndex);
     //==============================================================================
     juce::OSCReceiver oscReceiver;

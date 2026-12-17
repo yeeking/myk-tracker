@@ -238,6 +238,21 @@ void CommandProcessor::initialiseCommands() {
             }
     };
 
+    Command mykLangCommand{
+            "MykLang", "Lang", "Sends a note to the live coding language machine",
+            { Parameter("Note", "N", 0, 127, 1, 32, Step::noteInd),
+              Parameter("Vel", "V", 0, 127, 4, 64, Step::velInd),
+              Parameter("Dur", "D", 0, 16, 1, 1, Step::lengthInd)},
+            Step::noteInd,
+            Step::velInd,
+            Step::lengthInd,
+            [sendSequenceNote](std::vector<double>* stepData, const SequenceReadOnly* sequenceContext) {
+                assert(stepData->size() == Step::maxInd + 1);
+                assert(sequenceContext != nullptr);
+                sendSequenceNote(CommandType::MykLang, stepData, sequenceContext);
+            }
+    };
+
     CommandData::commands[midiNote.shortName] = midiNote;
     CommandData::commands[logCommand.shortName] = logCommand;
     CommandData::commands[samplerCommand.shortName] = samplerCommand;
@@ -247,6 +262,8 @@ void CommandProcessor::initialiseCommands() {
     CommandData::commands[toggleAux1Command.shortName] = toggleAux1Command;
     CommandData::commands[toggleAux2Command.shortName] = toggleAux2Command;
     CommandData::commands[filterCutoffCommand.shortName] = filterCutoffCommand;
+    CommandData::commands[mykLangCommand.shortName] = mykLangCommand;
+
     CommandData::commandsDouble[static_cast<double>(CommandType::MidiNote)] = midiNote;
     CommandData::commandsDouble[static_cast<double>(CommandType::Log)] = logCommand;
     CommandData::commandsDouble[static_cast<double>(CommandType::Sampler)] = samplerCommand;
@@ -256,6 +273,7 @@ void CommandProcessor::initialiseCommands() {
     CommandData::commandsDouble[static_cast<double>(CommandType::ToggleAux1)] = toggleAux1Command;
     CommandData::commandsDouble[static_cast<double>(CommandType::ToggleAux2)] = toggleAux2Command;
     CommandData::commandsDouble[static_cast<double>(CommandType::FilterCutoff)] = filterCutoffCommand;
+    CommandData::commandsDouble[static_cast<double>(CommandType::MykLang)] = mykLangCommand;
     // CommandData::commands[sample.shortName] = sample;
     // CommandData::commandsDouble[2] = sample;
 }

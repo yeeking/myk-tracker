@@ -87,6 +87,9 @@ machine parameters are shared across sequence sets.
 | `DIST` | serial effect | one per stack | transforms mono stack buffer |
 | `DELAY` | serial effect | one per stack | transforms mono buffer; drains tails when bypassed |
 | `CHSTR` | serial effect | one per stack | transforms mono stack buffer |
+| `CHOP` | capturing serial effect | one per stack | captures and transforms mono audio; may emit while input is silent |
+| `GRANDAD` | rhythmic granular effect | one per stack | captures/overdubs bar-locked mono phrases and may emit while input is silent |
+| `LANG` | stack machine example | one per stack | editable/persistent UI example; deliberately does not produce or transform audio |
 | `FILTER` | serial/note-aware effect | one per stack | transforms mono audio and receives note timing |
 | `AUX1`, `AUX2` | parallel send slots | two shared global returns | copy mono send to stereo reverb buses |
 | `MOD` | fixed control block | one per stack | runs before sources; not a serial slot |
@@ -94,7 +97,7 @@ machine parameters are shared across sequence sets.
 The user-facing slot cycle is:
 
 ```text
-MIDI → WAVE → SAMPLER → DRUM → FM → DIST → DELAY → CHSTR → AUX1 → AUX2 → FILTER
+MIDI → WAVE → SAMPLER → DRUM → FM → DIST → DELAY → CHSTR → CHOP → GRANDAD → LANG → AUX1 → AUX2 → FILTER
 ```
 
 `MOD` is permanently displayed above the slots and uses the pseudo-slot ID

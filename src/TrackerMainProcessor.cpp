@@ -180,9 +180,9 @@ void TrackerMainProcessor::enqueueMachineMidi(juce::MidiBuffer& targetBuffer,
     outstandingNoteOffs++;
 }
 
-std::array<std::pair<const char*, MachineInterface*>, 9> TrackerMainProcessor::stackMachineStateEntries(MachineStack& stack)
+std::array<std::pair<const char*, MachineInterface*>, 12> TrackerMainProcessor::stackMachineStateEntries(MachineStack& stack)
 {
-    std::array<std::pair<const char*, MachineInterface*>, 9> entries;
+    std::array<std::pair<const char*, MachineInterface*>, 12> entries;
     entries[0] = { "sampler", stack.sampler.get() };
     entries[1] = { "wavetableSynth", stack.wavetableSynth.get() };
     entries[2] = { "distortionFx", stack.distortionFx.get() };
@@ -192,6 +192,9 @@ std::array<std::pair<const char*, MachineInterface*>, 9> TrackerMainProcessor::s
     entries[6] = { "modulationMatrix", stack.modulationMatrix.get() };
     entries[7] = { "drumSynth", stack.drumSynth.get() };
     entries[8] = { "fmSynth", stack.fmSynth.get() };
+    entries[9] = { "granularFx", stack.granularFx.get() };
+    entries[10] = { "grandadFx", stack.grandadFx.get() };
+    entries[11] = { "mykLang", stack.mykLang.get() };
     return entries;
 }
 
@@ -232,6 +235,7 @@ void TrackerMainProcessor::refreshStackProcessingState(MachineStack& stack)
     bool drumActive = false;
     bool fmActive = false;
     bool filterActive = false;
+    bool granularActive = false, grandadActive = false;
 
     for (const auto& slot : stack.slots)
     {
@@ -248,6 +252,10 @@ void TrackerMainProcessor::refreshStackProcessingState(MachineStack& stack)
             fmActive = true;
         else if (slot.type == CommandType::FilterFx)
             filterActive = true;
+        else if (slot.type == CommandType::GranularFx)
+            granularActive = true;
+        else if (slot.type == CommandType::GrandadFx)
+            grandadActive = true;
 
         if (slot.type == CommandType::Sampler
             || slot.type == CommandType::WavetableSynth
@@ -263,6 +271,10 @@ void TrackerMainProcessor::refreshStackProcessingState(MachineStack& stack)
     stack.drumProcessingActive = drumActive;
     stack.fmProcessingActive = fmActive;
     stack.filterProcessingActive = filterActive;
+    if (stack.granularFx != nullptr)
+        stack.granularFx->setProcessingEnabled(granularActive);
+    if (stack.grandadFx != nullptr)
+        stack.grandadFx->setProcessingEnabled(grandadActive);
     unsigned int destinations = 0;
     for (const auto& slot : stack.slots)
     {
@@ -271,6 +283,8 @@ void TrackerMainProcessor::refreshStackProcessingState(MachineStack& stack)
         if (slot.type == CommandType::Sampler) destinations |= 4u;
         if (slot.type == CommandType::DelayFx) destinations |= 8u;
         if (slot.type == CommandType::FmSynth) destinations |= 16u;
+        if (slot.type == CommandType::GranularFx) destinations |= 32u;
+        if (slot.type == CommandType::GrandadFx) destinations |= 64u;
     }
     if (stack.modulationMatrix != nullptr)
     {
@@ -757,6 +771,7 @@ void TrackerMainProcessor::allNotesOffForStack(std::size_t stackIndex)
         });
         samplerEventsToSend.push_back({ stackIndex, MidiMessage::allNotesOff(1), elapsedSamples });
         midiToSend.addEvent(MidiMessage::allNotesOff(getStackMidiOutputChannel(stackIndex)), elapsedSamples);
+        observedEvents.pending.push_back({ stackIndex, 0, 0, 0.0, false, elapsedSamples, CommandType::MidiNote, true });
     }
 }
 
@@ -778,9 +793,59 @@ void TrackerMainProcessor::enqueueStackNote(NoteEventQueue& queue,
                                              unsigned short note,
                                              unsigned short velocity,
                                              double durInTicks,
-                                             bool isNoteOff)
+                                             bool isNoteOff,
+                                             CommandType originatingType)
 {
-    queue.pending.push_back({ stackIndex, note, velocity, durInTicks, isNoteOff, elapsedSamples });
+    queue.pending.push_back({ stackIndex, note, velocity, durInTicks, isNoteOff, elapsedSamples, originatingType, false });
+}
+
+void TrackerMainProcessor::enqueueObservedNote(std::size_t stackIndex, unsigned short note, unsigned short velocity,
+                                                double durationTicks, bool held, CommandType originatingType)
+{
+    observedEvents.pending.push_back({ stackIndex, note, velocity, durationTicks, false, elapsedSamples, originatingType, false });
+    if (!held && durationTicks > 0.0)
+    {
+        const int durationSamples = juce::jmax(1, static_cast<int>(std::lround(samplesPerTick * durationTicks))) % maxHorizon;
+        observedEvents.pending.push_back({ stackIndex, note, 0, 0.0, true,
+                                           (elapsedSamples + durationSamples) % maxHorizon, originatingType, false });
+    }
+}
+
+void TrackerMainProcessor::distributeObservedEvents(int blockStartSample, int blockEndSample)
+{
+    observedEvents.scratch.clear();
+    if (observedEvents.scratch.capacity() < observedEvents.pending.size()) observedEvents.scratch.reserve(observedEvents.pending.size());
+    for (const auto& event : observedEvents.pending)
+    {
+        bool inBlock = false; int offset = 0;
+        if (blockEndSample < blockStartSample)
+        {
+            if (event.samplePosition >= blockStartSample || event.samplePosition < blockEndSample)
+            { inBlock = true; offset = event.samplePosition >= blockStartSample ? event.samplePosition - blockStartSample : maxHorizon - blockStartSample + event.samplePosition; }
+        }
+        else if (event.samplePosition >= blockStartSample && event.samplePosition < blockEndSample)
+        { inBlock = true; offset = event.samplePosition - blockStartSample; }
+        if (inBlock)
+        {
+            auto& destination = machineStacks[event.stackIndex < machineStacks.size() ? event.stackIndex : 0u].observedBlockNotes;
+            destination.push_back({ offset, event.note, event.velocity, static_cast<std::size_t>(event.originatingType),
+                                    event.isAllOff ? ObservedNoteKind::allOff : event.isNoteOff ? ObservedNoteKind::noteOff : ObservedNoteKind::noteOn });
+        }
+        else observedEvents.scratch.push_back(event);
+    }
+    observedEvents.pending.swap(observedEvents.scratch);
+    for (auto& stack : machineStacks)
+        for (std::size_t index = 1; index < stack.observedBlockNotes.size(); ++index)
+        {
+            const auto note = stack.observedBlockNotes[index];
+            std::size_t position = index;
+            while (position > 0 && note.sampleOffset < stack.observedBlockNotes[position - 1].sampleOffset)
+            {
+                stack.observedBlockNotes[position] = stack.observedBlockNotes[position - 1];
+                --position;
+            }
+            stack.observedBlockNotes[position] = note;
+        }
 }
 
 void TrackerMainProcessor::distributeNoteEvents(NoteEventQueue& queue,
@@ -848,7 +913,8 @@ void TrackerMainProcessor::dispatchNoteThroughStack(std::size_t stackIndex,
                                                     double durInTicks,
                                                     std::size_t startSlotIndex,
                                                     bool held,
-                                                    bool gateSampler)
+                                                    bool gateSampler,
+                                                    CommandType originatingType)
 {
     auto* stack = getMachineStack(stackIndex);
     if (stack == nullptr || !isStackAudible(stackIndex))
@@ -857,6 +923,7 @@ void TrackerMainProcessor::dispatchNoteThroughStack(std::size_t stackIndex,
     // The modulation block observes every note which reaches this stack,
     // independent of the terminal selected by the serial chain.
     enqueueStackNote(modulationEvents, stackIndex, note, velocity, durInTicks);
+    enqueueObservedNote(stackIndex, note, velocity, durInTicks, held, originatingType);
 
     bool anyTerminalTriggered = false;
     bool hasExplicitTerminalRoute = false;
@@ -914,6 +981,9 @@ void TrackerMainProcessor::dispatchNoteThroughStack(std::size_t stackIndex,
             case CommandType::DistortionFx:
             case CommandType::DelayFx:
             case CommandType::ChannelStripFx:
+            case CommandType::GranularFx:
+            case CommandType::GrandadFx:
+            case CommandType::MykLang:
             case CommandType::AuxSend1Fx:
             case CommandType::AuxSend2Fx:
             case CommandType::FilterFx:
@@ -1015,7 +1085,7 @@ void TrackerMainProcessor::emitClockedMachineEvent(std::size_t stackIndex, Comma
                              event.note,
                              event.velocity,
                              event.durationTicks,
-                             *slotIndex + 1);
+                             *slotIndex + 1, false, false, machineType);
 }
 
 void TrackerMainProcessor::processPlaybackTickBoundary()
@@ -1199,6 +1269,9 @@ void TrackerMainProcessor::initialiseMachines()
         stack.wavetableSynth = std::make_unique<WavetableSynthMachine>();
         stack.drumSynth = std::make_unique<DrumSynthMachine>();
         stack.fmSynth = std::make_unique<FmSynthMachine>();
+        stack.granularFx = std::make_unique<GranularFxMachine>();
+        stack.grandadFx = std::make_unique<GrandadFxMachine>();
+        stack.mykLang = std::make_unique<MykLangMachine>();
         stack.distortionFx = std::make_unique<WaveshaperDistortionMachine>();
         stack.delayFx = std::make_unique<DelayFxMachine>();
         stack.channelStripFx = std::make_unique<ChannelStripMachine>();
@@ -1215,6 +1288,7 @@ void TrackerMainProcessor::initialiseMachines()
         stack.fmBlockNotes.clear();
         stack.filterBlockNotes.clear();
         stack.modulationBlockNotes.clear();
+        stack.observedBlockNotes.clear();
         stack.midiOutputChannel = 1;
         stack.audioProcessingActive = false;
         stack.samplerProcessingActive = false;
@@ -1235,6 +1309,7 @@ void TrackerMainProcessor::initialiseMachines()
     fmEvents.clear();
     filterEvents.clear();
     modulationEvents.clear();
+    observedEvents.clear();
 
     const double secondsPerTick = getSecondsPerTickFromBpm(getBPM());
     for (auto& stack : machineStacks)
@@ -1612,7 +1687,7 @@ void TrackerMainProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     // Reserve ordinary dense performance workloads before audio starts. These
     // queues remain growable so unusually large sessions never lose notes.
     constexpr std::size_t eventCapacity = 4096;
-    for (auto* queue : { &wavetableEvents, &drumEvents, &fmEvents, &filterEvents, &modulationEvents })
+    for (auto* queue : { &wavetableEvents, &drumEvents, &fmEvents, &filterEvents, &modulationEvents, &observedEvents })
     {
         queue->pending.reserve(eventCapacity);
         queue->scratch.reserve(eventCapacity);
@@ -1644,6 +1719,10 @@ void TrackerMainProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
         stack.drumBlockNotes.clear();
         stack.fmBlockNotes.clear();
         stack.filterBlockNotes.clear();
+        stack.modulationBlockNotes.clear();
+        stack.observedBlockNotes.clear();
+        stack.modulationBlockNotes.clear();
+        stack.observedBlockNotes.clear();
         // Fixed-size scope ring for the UI oscilloscope; independent of the block
         stack.samplerMidiBuffer.ensureSize(16384);
         stack.wavetableBlockNotes.reserve(1024);
@@ -1651,6 +1730,7 @@ void TrackerMainProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
         stack.fmBlockNotes.reserve(1024);
         stack.filterBlockNotes.reserve(1024);
         stack.modulationBlockNotes.reserve(1024);
+        stack.observedBlockNotes.reserve(2048);
         // Scope history remains active regardless of the visible page.
         // size so it is allocated once and reused across sample-rate changes.
         if (stack.scopeRing.empty())
@@ -1670,6 +1750,7 @@ void TrackerMainProcessor::prepareToPlay (double sampleRate, int samplesPerBlock
     drumEvents.scratch.clear();
     fmEvents.scratch.clear();
     filterEvents.scratch.clear();
+    observedEvents.scratch.clear();
     emptyMidiBuffer.clear();
     updateClockedMachineActivity();
 }
@@ -1704,6 +1785,7 @@ void TrackerMainProcessor::releaseResources()
     drumEvents.scratch.clear();
     fmEvents.scratch.clear();
     filterEvents.scratch.clear();
+    observedEvents.scratch.clear();
     emptyMidiBuffer.clear();
     masterMeterLevels.fill(0.0f);
 }
@@ -1888,6 +1970,8 @@ void TrackerMainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     // incoming pattern's first tick (its downbeat notes are queued by then).
     auto* currentPlaybackSequencer = getPlaybackSequencerInternal();
     const bool sequencerPlaying = currentPlaybackSequencer != nullptr && currentPlaybackSequencer->isPlaying();
+    transportStartedThisBlock = !sequencerWasPlaying && sequencerPlaying;
+    transportStoppedThisBlock = sequencerWasPlaying && !sequencerPlaying;
     if (sequencerWasPlaying && !sequencerPlaying)
         allNotesOff();
     sequencerWasPlaying = sequencerPlaying;
@@ -1949,6 +2033,7 @@ void TrackerMainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
         stack.fmBlockNotes.clear();
         stack.filterBlockNotes.clear();
         stack.modulationBlockNotes.clear();
+        stack.observedBlockNotes.clear();
     }
 
     for (const auto& event : samplerEventsToSend)
@@ -1992,6 +2077,7 @@ void TrackerMainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
     // now distribute the sequencer notes that retrigger filter cutoff sweeps
     distributeNoteEvents(filterEvents, blockStartSample, blockEndSample, &MachineStack::filterBlockNotes);
     distributeNoteEvents(modulationEvents, blockStartSample, blockEndSample, &MachineStack::modulationBlockNotes);
+    distributeObservedEvents(blockStartSample, blockEndSample);
 
     sequencingTiming.stop();
 
@@ -2038,7 +2124,21 @@ void TrackerMainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
                 stack->filterFx->setModulationBlock(modulation);
                 stack->delayFx->setModulationBlock(modulation);
                 stack->distortionFx->setModulationBlock(modulation);
+                stack->granularFx->setModulationBlock(modulation);
+                stack->grandadFx->setModulationBlock(modulation);
             }
+
+            MachineBlockTimingView blockTiming;
+            blockTiming.ticks = modulationClockTicks.data();
+            blockTiming.tickCount = modulationClockTickCount;
+            blockTiming.numSamples = buffer.getNumSamples();
+            blockTiming.overflow = modulationClockTickCount >= modulationClockTicks.size();
+            blockTiming.transportPlaying = sequencerPlaying;
+            blockTiming.transportStarted = transportStartedThisBlock;
+            blockTiming.transportStopped = transportStoppedThisBlock;
+            stack->granularFx->setBlockTiming(&blockTiming);
+            stack->grandadFx->setBlockTiming(&blockTiming);
+            stack->granularFx->scheduleObservedNotes(stack->observedBlockNotes);
 
             if (stack->samplerProcessingActive && stack->sampler != nullptr)
             {
@@ -2106,6 +2206,8 @@ void TrackerMainProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce:
                     const auto effectStage = type == CommandType::DistortionFx ? PerformanceMetrics::Stage::distortion
                         : type == CommandType::DelayFx ? PerformanceMetrics::Stage::delay
                         : type == CommandType::ChannelStripFx ? PerformanceMetrics::Stage::channel
+                        : type == CommandType::GranularFx ? PerformanceMetrics::Stage::granular
+                        : type == CommandType::GrandadFx ? PerformanceMetrics::Stage::grandad
                         : PerformanceMetrics::Stage::filter;
                     PerformanceMetrics::Scope timing(performanceMetrics, effectStage);
                     if (!slotEnabled && type == CommandType::DelayFx)
@@ -2671,6 +2773,9 @@ std::size_t TrackerMainProcessor::getMachineCount(CommandType type) const
         case CommandType::WavetableSynth:
         case CommandType::DrumSynth:
         case CommandType::FmSynth:
+        case CommandType::GranularFx:
+        case CommandType::GrandadFx:
+        case CommandType::MykLang:
         case CommandType::DistortionFx:
         case CommandType::DelayFx:
         case CommandType::ChannelStripFx:
@@ -3368,6 +3473,8 @@ void TrackerMainProcessor::allNotesOff()
     drumEvents.clear();
     fmEvents.clear();
     filterEvents.clear();
+    modulationEvents.clear();
+    observedEvents.clear();
     for (std::size_t i = 0; i < machineStacks.size(); ++i)
         allNotesOffForStack(i);
 }
@@ -3410,7 +3517,7 @@ void TrackerMainProcessor::sendMessageToMachine(CommandType machineType, unsigne
 {
     if (machineTraits(machineType).isStackRoutable)
     {
-        dispatchNoteThroughStack(static_cast<std::size_t>(machineId), note, velocity, durInTicks);
+        dispatchNoteThroughStack(static_cast<std::size_t>(machineId), note, velocity, durInTicks, 0, false, false, machineType);
         return;
     }
     enqueueMachineMidi(midiToSend,
@@ -3428,7 +3535,7 @@ void TrackerMainProcessor::sendTimedMessageToMachine(CommandType machineType, un
     if (machineTraits(machineType).isStackRoutable)
     {
         dispatchNoteThroughStack(static_cast<std::size_t>(machineId), note, velocity,
-                                 durationTicks, 0, false, gateSampler);
+                                 durationTicks, 0, false, gateSampler, machineType);
         return;
     }
     enqueueMachineMidi(midiToSend, static_cast<unsigned short>(getStackMidiOutputChannel(static_cast<std::size_t>(machineId))),
@@ -3439,7 +3546,7 @@ void TrackerMainProcessor::beginHeldNote(CommandType machineType, unsigned short
 {
     if (machineTraits(machineType).isStackRoutable)
     {
-        dispatchNoteThroughStack(static_cast<std::size_t>(machineId), note, velocity, 0, 0, true);
+        dispatchNoteThroughStack(static_cast<std::size_t>(machineId), note, velocity, 0, 0, true, false, machineType);
         return;
     }
     midiToSend.addEvent(MidiMessage::noteOn(getStackMidiOutputChannel(static_cast<std::size_t>(machineId)), static_cast<int>(note), static_cast<uint8>(velocity)), elapsedSamples);
@@ -3458,6 +3565,7 @@ void TrackerMainProcessor::endHeldNote(CommandType machineType, unsigned short m
     auto* stack = getMachineStack(stackIndex);
     if (stack == nullptr)
         return;
+    observedEvents.pending.push_back({ stackIndex, note, 0, 0.0, true, elapsedSamples, machineType, false });
 
     bool hasExplicitTerminalRoute = false;
     for (const auto& slot : stack->slots)
@@ -3565,6 +3673,8 @@ void TrackerMainProcessor::clearPendingEvents()
     drumEvents.clear();
     fmEvents.clear();
     filterEvents.clear();
+    modulationEvents.clear();
+    observedEvents.clear();
 }
 
 TrackerMainProcessor::MachineStack* TrackerMainProcessor::getMachineStack(std::size_t stackIndex)
@@ -3609,6 +3719,9 @@ MachineInterface* TrackerMainProcessor::getMachineForStackType(MachineStack& sta
         case CommandType::WavetableSynth: return stack.wavetableSynth.get();
         case CommandType::DrumSynth: return stack.drumSynth.get();
         case CommandType::FmSynth: return stack.fmSynth.get();
+        case CommandType::GranularFx: return stack.granularFx.get();
+        case CommandType::GrandadFx: return stack.grandadFx.get();
+        case CommandType::MykLang: return stack.mykLang.get();
         case CommandType::DistortionFx: return stack.distortionFx.get();
         case CommandType::DelayFx: return stack.delayFx.get();
         case CommandType::ChannelStripFx: return stack.channelStripFx.get();
@@ -3643,6 +3756,9 @@ TrackerMainProcessor::SharedAuxBus* TrackerMainProcessor::getAuxBusForType(Comma
         case CommandType::WavetableSynth:
         case CommandType::DrumSynth:
         case CommandType::FmSynth:
+        case CommandType::GranularFx:
+        case CommandType::GrandadFx:
+        case CommandType::MykLang:
         case CommandType::DistortionFx:
         case CommandType::DelayFx:
         case CommandType::ChannelStripFx:
@@ -3668,6 +3784,9 @@ const TrackerMainProcessor::SharedAuxBus* TrackerMainProcessor::getAuxBusForType
         case CommandType::WavetableSynth:
         case CommandType::DrumSynth:
         case CommandType::FmSynth:
+        case CommandType::GranularFx:
+        case CommandType::GrandadFx:
+        case CommandType::MykLang:
         case CommandType::DistortionFx:
         case CommandType::DelayFx:
         case CommandType::ChannelStripFx:
